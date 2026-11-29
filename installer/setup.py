@@ -19,11 +19,17 @@ ASSETS = Path(__file__).resolve().parent
 HOME = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "TingGao"
 DATA = Path(os.environ["LOCALAPPDATA"]) / "TingGao"
 SETTINGS = DATA / "installer.json"
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 TITLE = "听稿"
 MARKER = ".tinggao-install"
 HRESULT = c.c_long
 POINTER = c.c_void_p
+SHCNE_CREATE = 0x0002
+SHCNE_DELETE = 0x0004
+SHCNE_UPDATEDIR = 0x1000
+SHCNE_UPDATEITEM = 0x2000
+SHCNF_PATHW = 0x0005
+SHCNF_FLUSHNOWAIT = 0x2000
 ole = c.windll.ole32
 
 def guid(identifier):
@@ -50,6 +56,12 @@ def desktop_folder():
         return Path(pointer.value)
     finally:
         ole.CoTaskMemFree(c.cast(pointer, POINTER))
+
+
+def notify_desktop(event, path):
+    c.windll.shell32.SHChangeNotify(
+        event, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, c.c_wchar_p(str(path)), None,
+    )
 
 
 def save_shortcut(shortcut, exe, icon):
@@ -169,10 +181,17 @@ def install(target, desktop, report, *, make_shortcut=True, old_target=None):
         replaced = True
         if make_shortcut:
             report("正在添加桌面快捷方式…")
-            save_shortcut(pending_link, target / "TingGao.exe", target / "tinggao.ico")
+            exe = target / "TingGao.exe"
+            save_shortcut(pending_link, exe, target / "tinggao.ico")
+            if shortcut_target(pending_link) != exe:
+                raise OSError("未能验证桌面快捷方式，请重试。")
             pending_link.replace(shortcut)
+            notify_desktop(SHCNE_UPDATEITEM if owned_link else SHCNE_CREATE, shortcut)
+            notify_desktop(SHCNE_UPDATEDIR, desktop)
         elif owned_link:
             shortcut.unlink()
+            notify_desktop(SHCNE_DELETE, shortcut)
+            notify_desktop(SHCNE_UPDATEDIR, desktop)
     except Exception:
         if replaced:
             rmtree(target)
@@ -194,7 +213,7 @@ def install(target, desktop, report, *, make_shortcut=True, old_target=None):
 def show():
     root = tk.Tk()
     root.title("安装听稿")
-    root.geometry("550x392")
+    root.geometry("550x420")
     root.resizable(False, False)
     root.configure(background="#f8f6ff")
     root.iconbitmap(str(ASSETS / "tinggao.ico"))
@@ -234,21 +253,21 @@ def show():
 
     def worker(target, shortcut):
         try:
-            exe, leftover = install(target, desktop_folder(), lambda text: progress.put(("status", text)),
+            desktop = desktop_folder()
+            exe, leftover = install(target, desktop, lambda text: progress.put(("status", text)),
                                     make_shortcut=shortcut, old_target=initial)
+            note = "安装完成。"
+            if shortcut:
+                note += "已创建「听稿」桌面快捷方式。"
             try:
                 save_settings(exe.parent, shortcut)
             except OSError:
-                progress.put(("done", (exe, "本次安装选项未能保存。")))
-                return
-            note = "安装完成。"
-            if shortcut:
-                note += "桌面快捷方式已创建。"
+                note += "本次安装选项未能保存。"
             if leftover:
                 note += f" 部分旧程序文件仍被占用。旧目录：{leftover}"
             elif initial != exe.parent and owned_folder(initial):
                 note += "你选择了新目录，原目录的安装仍可用。"
-            progress.put(("done", (exe, note)))
+            progress.put(("done", (exe, note, desktop if shortcut else None)))
         except Exception as error:
             progress.put(("error", str(error)))
 
@@ -269,9 +288,12 @@ def show():
             else:
                 busy = False
                 if kind == "done":
-                    exe, message = value
+                    exe, message, desktop = value
                     status.set(message)
                     action.configure(text="打开听稿", state="normal", command=lambda: launch(exe))
+                    if desktop is not None:
+                        ttk.Button(actions, text="打开桌面", style="Install.TButton",
+                                   command=lambda: os.startfile(desktop)).pack(side="left", padx=(8, 0))
                 else:
                     status.set("安装未完成。\n" + value)
                     action.configure(state="normal")
@@ -289,8 +311,10 @@ def show():
         if not busy:
             root.destroy()
 
-    action = ttk.Button(root, text="安装", command=start, style="Install.TButton")
-    action.pack(anchor="w", padx=28)
+    actions = tk.Frame(root, background="#f8f6ff")
+    actions.pack(anchor="w", padx=28)
+    action = ttk.Button(actions, text="安装", command=start, style="Install.TButton")
+    action.pack(side="left")
     root.protocol("WM_DELETE_WINDOW", close)
     check()
     root.mainloop()
