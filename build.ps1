@@ -24,6 +24,7 @@ try {
     Copy-Item -LiteralPath 'README.md','THIRD-PARTY.md' -Destination $app
     & $python 'collect-licenses.py' (Join-Path $app 'licenses')
     if ($LASTEXITCODE -ne 0) { throw "License notice collection failed ($LASTEXITCODE)." }
+    Copy-Item -LiteralPath 'licenses/Apache-2.0-Paraformer.txt' -Destination (Join-Path $app 'licenses')
     Write-Output $app
 } finally {
     Pop-Location

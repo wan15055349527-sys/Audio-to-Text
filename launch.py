@@ -167,6 +167,15 @@ class Handler(BaseHTTPRequestHandler):
                 if action == "review":
                     self.json_out({"text": self.library.review(ident, payload["row"])})
                     return
+                if action == "review-all":
+                    self.json_out(self.library.start_batch_review(ident))
+                    return
+                if action == "cancel-review":
+                    self.json_out(self.library.cancel_batch_review(ident))
+                    return
+                if action == "apply-review":
+                    self.json_out(self.library.apply_batch_review(ident))
+                    return
             raise FileNotFoundError
         except (FileNotFoundError, KeyError):
             self.json_out({"error": "找不到文件或稿件。"}, 404)

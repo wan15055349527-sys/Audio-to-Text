@@ -132,9 +132,15 @@ class Engines:
         return rows
 
     def review(self, preview, start, end):
-        audio = decode(preview, Event())
-        section = audio[round(start * RATE):round(end * RATE)]
-        if not section.size:
+        text = next(self.review_segments(preview, [{"start": start, "end": end}], Event()))
+        if text is None:
             raise ValueError("这个片段没有可复核的声音。")
-        return self.recognize_mandarin(section)
+        return text
+
+    def review_segments(self, preview, rows, stop):
+        audio = decode(preview, stop)
+        for row in rows:
+            check_cancelled(stop)
+            section = audio[round(row["start"] * RATE):round(row["end"] * RATE)]
+            yield self.recognize_mandarin(section) if section.size else None
 

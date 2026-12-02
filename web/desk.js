@@ -15,6 +15,8 @@ let current = null;
 let selected = -1;
 let editing = null;
 let review = null;
+let plainView = false;
+const batchRequests = new Set();
 let endPlayback = null;
 let audioKey = null;
 let selection = 0;
@@ -223,13 +225,105 @@ async function compare(index) {
   }
 }
 
+async function batchAction(action) {
+  const id = current.id;
+  if (batchRequests.has(id) || !(await commitEdit()) || current?.id !== id || batchRequests.has(id)) return;
+  review = null;
+  batchRequests.add(id);
+  renderCurrent();
+  try {
+    const next = await post(detailPath(id) + "/" + action);
+    if (current?.id === id && next.revision >= current.revision) current = next;
+  } catch (error) {
+    if (current?.id === id) flash(error.message);
+  } finally {
+    batchRequests.delete(id);
+    if (current?.id === id) renderCurrent();
+  }
+}
+
+function drawBatch() {
+  const area = $("batch");
+  area.replaceChildren();
+  if (isDemo() || current.status !== "done" || !current.rows.length) return;
+  const result = current.batch_review;
+  const suggestions = result?.suggestions?.filter(suggestion => {
+    const row = current.rows[suggestion.row];
+    return row?.original === undefined && row?.text === suggestion.before;
+  }) ?? [];
+  let message = "";
+  let control;
+  if (result?.status === "working") {
+    message = `正在复核 ${result.processed} / ${result.total} 段`;
+    control = button("停止复核", () => batchAction("cancel-review"), "outline");
+  } else if (suggestions.length) {
+    message = `有 ${suggestions.length} 段建议可采用`;
+    control = button("全部采用", () => batchAction("apply-review"), "outline");
+  } else {
+    message = {
+      ready: "没有可采用的新建议",
+      applied: `已采用 ${result?.applied ?? 0} 段`,
+      cancelled: "已停止复核",
+      failed: result?.message,
+    }[result?.status];
+    if (current.rows.some(row => row.original === undefined)) {
+      control = button("整篇中文复核", () => batchAction("review-all"), "outline");
+      control.title = "用 Paraformer 复核未修改的片段";
+    }
+  }
+  if (message) area.append(element("small", message));
+  if (control) {
+    control.disabled = batchRequests.has(current.id);
+    area.append(control);
+  }
+}
+
+function drawTextView() {
+  const canShow = current.status === "done" && current.rows.length > 0;
+  const showPlain = canShow && plainView;
+  $("viewSwitch").hidden = !canShow;
+  $("segmentView").setAttribute("aria-pressed", String(!showPlain));
+  $("plainView").setAttribute("aria-pressed", String(showPlain));
+  $("plainPanel").hidden = !showPlain;
+  $("rows").hidden = showPlain;
+  $("note").hidden = showPlain;
+  if (showPlain) {
+    const text = current.rows.map(row => row.text).join("\n\n");
+    if ($("plainText").value !== text) $("plainText").value = text;
+  }
+}
+
+async function switchTextView(showPlain) {
+  if (!(await commitEdit())) return;
+  plainView = showPlain;
+  renderCurrent();
+}
+
+async function copyPlainText() {
+  const field = $("plainText");
+  try {
+    await navigator.clipboard.writeText(field.value);
+  } catch {
+    field.focus();
+    field.select();
+    if (!document.execCommand("copy")) {
+      flash("已选中全文，请按 Ctrl+C 复制");
+      return;
+    }
+  }
+  flash("已复制全文");
+}
+
 async function saveText(index, value) {
   const job = current;
   if (isDemo()) {
     demo.rows[index] = {...demo.rows[index], text: value};
   } else {
     const result = await post(detailPath(job.id) + "/edit", {row: index, text: value});
-    if (current?.id === job.id) current = result;
+    if (current?.id === job.id) {
+      current = result;
+      drawBatch();
+    }
   }
 }
 
@@ -284,6 +378,7 @@ function rowEditor(row, content, actions) {
 }
 
 function drawRows() {
+  const suggestions = new Map((current.batch_review?.suggestions ?? []).map(suggestion => [suggestion.row, suggestion]));
   const nodes = current.rows.map((row, index) => {
     const line = element("div", undefined, "row" + (index === selected ? " active" : ""));
     const when = button(time(row.start), () => listen(index), "time");
@@ -302,6 +397,10 @@ function drawRows() {
       };
       text.ondblclick = () => edit(index);
       content.append(text);
+      const suggestion = suggestions.get(index);
+      if (suggestion && row.original === undefined && row.text === suggestion.before) {
+        content.append(element("p", "复核建议：" + suggestion.text, "batch-suggestion"));
+      }
       actions.append(button("回听本段", () => listen(index)), button("修改文字", () => edit(index)));
       if (!isDemo()) actions.append(button("中文复核", () => compare(index)));
     }
@@ -349,7 +448,9 @@ function renderCurrent() {
   $("player").hidden = !job.duration;
   $("exportBox").hidden = !job.rows.length || job.status !== "done";
   $("state").textContent = job.rows.length ? job.rows.length + " 个片段" : "";
-  $("note").textContent = isDemo() ? "点时间回听，双击文字修改。" : job.rows.length ? "点时间回听。可用中文复核对照当前文字。" : "";
+  $("note").textContent = job.rows.length ? "点时间回听，双击文字修改。" : "";
+  drawTextView();
+  drawBatch();
   setAudio();
   syncAudio();
   showTask();
@@ -398,10 +499,10 @@ async function refresh(restore = false) {
     jobs = next;
     const summary = jobs.find(job => job.id === current?.id);
     if (restore && jobs.length && !current) await openJob(jobs.at(-1).id);
-    else if (summary && summary.revision !== current.revision && !editing && !review) {
+    else if (summary && summary.revision !== current.revision && !editing && !review?.pending) {
       const id = summary.id;
       const updated = await request(detailPath(id));
-      if (current?.id === id && !editing && !review && updated.revision > current.revision) {
+      if (current?.id === id && !editing && !review?.pending && updated.revision > current.revision) {
         current = updated;
         if (selected < 0 && current.rows.length) selected = 0;
         renderCurrent();
@@ -519,6 +620,9 @@ $("seek").oninput = () => {
 $("scroller").onscroll = () => $("player").classList.toggle("compact", $("scroller").scrollTop > 155);
 $("home").onclick = showHome;
 $("sample").onclick = () => openJob(demo.id);
+$("segmentView").onclick = () => switchTextView(false);
+$("plainView").onclick = () => switchTextView(true);
+$("copyPlain").onclick = copyPlainText;
 $("addMain").onclick = nativePick;
 $("addSide").onclick = nativePick;
 $("picker").onchange = event => {

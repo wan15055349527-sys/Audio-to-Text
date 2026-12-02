@@ -26,9 +26,13 @@ class Library:
         self.workers = ThreadPoolExecutor(max_workers=1, thread_name_prefix="recognition")
         self.engine = Engines(models)
         self.stops = {}
+        self.batch_stops = {}
         for item in original:
             if item["status"] in ACTIVE:
                 item.update(status="cancelled", message="上次转写中断。可重新开始。")
+            if item.get("batch_review", {}).get("status") == "working":
+                item.pop("batch_review")
+                item["revision"] += 1
         if original:
             self._save()
 
@@ -176,9 +180,79 @@ class Library:
         segment = item["rows"][row]
         return self.engine.review(self.preview(ident), segment["start"], segment["end"])
 
+    def start_batch_review(self, ident):
+        with self.lock:
+            item = self.get(ident)
+            if item["status"] != "done" or not item["rows"]:
+                raise ValueError("请先完成转写。")
+            if ident in self.batch_stops:
+                return item
+            eligible = [(i, row) for i, row in enumerate(item["rows"]) if "original" not in row]
+            if not eligible:
+                raise ValueError("所有片段都已修改，已保留这些文字。")
+            stop = self.batch_stops[ident] = Event()
+            result = self.patch(ident, batch_review={
+                "status": "working", "processed": 0, "total": len(eligible),
+            })
+            self.workers.submit(self._batch_review, ident, eligible, stop)
+            return result
+
+    def _batch_review(self, ident, eligible, stop):
+        suggestions = []
+        processed = 0
+        total = len(eligible)
+        latest = 0.0
+        try:
+            check_cancelled(stop)
+            rows = [row for _, row in eligible]
+            recognized = self.engine.review_segments(self.preview(ident), rows, stop)
+            for (index, row), text in zip(eligible, recognized, strict=True):
+                if text and text != row["text"]:
+                    suggestions.append({"row": index, "before": row["text"], "text": text})
+                processed += 1
+                now = time.monotonic()
+                if now - latest >= .5:
+                    latest = now
+                    self.patch(ident, save=False, batch_review={
+                        "status": "working", "processed": processed, "total": total,
+                    })
+            check_cancelled(stop)
+            result = {"status": "ready", "suggestions": suggestions}
+        except Cancelled:
+            result = {"status": "cancelled"}
+        except Exception as error:
+            logging.exception("Batch review failed for %s", ident)
+            message = str(error) if isinstance(error, ValueError) else "整篇中文复核失败，请重试。"
+            result = {"status": "failed", "message": message}
+        with self.lock:
+            if stop.is_set():
+                result = {"status": "cancelled"}
+            self.patch(ident, batch_review=result)
+            self.batch_stops.pop(ident, None)
+
+    def cancel_batch_review(self, ident):
+        with self.lock:
+            if ident in self.batch_stops:
+                self.batch_stops[ident].set()
+            return self.get(ident)
+
+    def apply_batch_review(self, ident):
+        with self.lock:
+            item = self.get(ident)
+            batch = item.get("batch_review", {})
+            if item["status"] != "done" or batch.get("status") != "ready":
+                raise ValueError("没有可采用的整篇复核结果。")
+            applied = 0
+            for suggestion in batch["suggestions"]:
+                row = item["rows"][suggestion["row"]]
+                if "original" not in row and row["text"] == suggestion["before"]:
+                    row.update(original=row["text"], text=suggestion["text"])
+                    applied += 1
+            return self.patch(ident, rows=item["rows"], batch_review={"status": "applied", "applied": applied})
+
     def shutdown(self):
         with self.lock:
-            for stop in self.stops.values():
+            for stop in (*self.stops.values(), *self.batch_stops.values()):
                 stop.set()
         self.workers.shutdown(wait=True)
 

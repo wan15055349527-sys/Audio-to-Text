@@ -436,6 +436,35 @@ body {
 .app:has(#desk:not([hidden])) .primary:hover { background: #463a78; }
 .app:has(#desk:not([hidden])) .outline,
 .app:has(#desk:not([hidden])) .editor { border-color: #cbc4df; }
+
+.docHead, .doc-actions, .view-switch, .batch-controls, .plain-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.doc-actions { justify-content: flex-end; }
+.view-switch button[aria-pressed="true"] {
+  background: #eae3f8;
+  border-color: #a89ac8;
+}
+.batch-controls small, .batch-suggestion { color: #554475; }
+.batch-suggestion { margin: 8px 0 0; line-height: 1.5; }
+.plain-panel { padding: 12px 0 20px; }
+.plain-actions { justify-content: flex-end; margin-bottom: 8px; }
+.plain-text {
+  display: block;
+  width: 100%;
+  min-height: 340px;
+  padding: 16px;
+  resize: vertical;
+  border: 1px solid #cbc4df;
+  border-radius: 12px;
+  background: #fff;
+  color: var(--ink);
+  font-size: 17px;
+  line-height: 1.75;
+}
 .app:has(#desk:not([hidden])) :is(button, textarea, input, select):focus-visible { outline-color: #6551a2; }
 .app:has(#desk:not([hidden])) :is(.time, .ops button, .link) { color: #51447f; }
 .app:has(#desk:not([hidden])) .compare { border-top-color: #d9cdef; }
